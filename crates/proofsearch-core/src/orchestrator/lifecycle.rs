@@ -60,14 +60,17 @@ pub fn episode_reset(tx: &Transaction, episode_id: Uuid) -> Result<Uuid> {
     Ok(new_episode_id)
 }
 
-/// Advances the episode by creating or returning a pending ActionRequest
+/// Advances the episode by creating or returning the episode's active ActionRequest
 pub fn advance(tx: &Transaction, episode_id: Uuid) -> Result<Option<Uuid>> {
     let now = Utc::now().to_rfc3339();
 
-    // 1. Check for existing pending request (Idempotency)
+    // 1. Check for the existing active request (Idempotency). A request under a
+    //    live claim is still the active one: idx_active_request_per_revision
+    //    covers 'pending' AND 'claimed', so minting a second request for the same
+    //    revision while a claim is outstanding violates that index.
     let pending_req: Option<String> = tx.query_row(
-        "SELECT id FROM action_requests 
-         WHERE episode_id = ?1 AND status = 'pending' 
+        "SELECT id FROM action_requests
+         WHERE episode_id = ?1 AND status IN ('pending', 'claimed')
          ORDER BY created_at DESC LIMIT 1",
         [episode_id.to_string()],
         |row| row.get(0),

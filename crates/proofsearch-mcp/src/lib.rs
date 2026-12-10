@@ -9882,8 +9882,16 @@ fn render_proof_export(conn: &Connection, episode_id: &str, mode: ExportMode) ->
     };
 
     let mut winning_proof: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    // The transport format each winning proof was committed under. The export must
+    // lay the tactic block out exactly as the gateway verified it, or the printed
+    // source is not what the kernel checked (and Lean 4.32+ rejects it outright).
+    let mut winning_format: std::collections::HashMap<String, ProofFormat> =
+        std::collections::HashMap::new();
     let mut attempts: Vec<ExportAttempt> = Vec::new();
     let (mut first_hash, mut last_hash) = (String::new(), String::new());
+    let recorded_format = |action: &serde_json::Value| -> Option<ProofFormat> {
+        serde_json::from_value(action.get("proof_format")?.clone()).ok()
+    };
 
     for (seq, event_type, payload_json, ev_created) in &events {
         if event_type != "action_committed" {
@@ -9903,6 +9911,9 @@ fn render_proof_export(conn: &Connection, episode_id: &str, mode: ExportMode) ->
                 if accepted && outcome == Some("kernel_pass") {
                     if let Some(oid) = &obligation_id {
                         winning_proof.insert(oid.clone(), proof.clone());
+                        if let Some(fmt) = recorded_format(action) {
+                            winning_format.insert(oid.clone(), fmt);
+                        }
                     }
                 }
                 let verdict = if disposition != "accepted" {
@@ -9929,6 +9940,9 @@ fn render_proof_export(conn: &Connection, episode_id: &str, mode: ExportMode) ->
                 if accepted && outcome == Some("kernel_pass") {
                     if let Some(oid) = &obligation_id {
                         winning_proof.insert(oid.clone(), proof.clone());
+                        if let Some(fmt) = recorded_format(&action["root_theorem"]) {
+                            winning_format.insert(oid.clone(), fmt);
+                        }
                     }
                 }
                 let verdict = if disposition != "accepted" {
@@ -10033,7 +10047,13 @@ fn render_proof_export(conn: &Connection, episode_id: &str, mode: ExportMode) ->
         }
         let proof = winning_proof.get(&o.id).cloned()
             .unwrap_or_else(|| "  sorry -- proof term not recorded in trajectory".to_string());
-        lean_src.push_str(&format!("theorem {} : {} := by\n{}\n\n", o.theorem_name, o.lean_statement, proof.trim_end()));
+        let format = winning_format.get(&o.id).copied().unwrap_or_default();
+        lean_src.push_str(&proofsearch_core::lean::module::render_theorem(
+            &o.theorem_name,
+            &o.lean_statement,
+            &proof,
+            format,
+        ));
     }
 
     if mode == ExportMode::Lean {
@@ -24281,6 +24301,90 @@ mod tests {
         let md = md_res.content[0].as_text().unwrap().text.clone();
         assert!(md.contains(&manifest_hash), "dossier must carry the problem's manifest hash: {md}");
         assert!(md.contains("Mathlib.Data.Real.Basic"), "dossier must list the manifest modules: {md}");
+    }
+
+    /// The lean export must print the tactic block the way the gateway verified it.
+    /// Before this fix the stored proof term was printed after `:= by` with its
+    /// leading whitespace trimmed — the first tactic at column 0 — which Lean
+    /// 4.32+ parses as an empty `by` block followed by stray commands, so the
+    /// exported "assembled source" did not recompile.
+    #[tokio::test]
+    async fn test_proof_export_lean_source_indents_the_tactic_block() {
+        let client = connected_client(test_handler_with_gateway(MockGateway)).await;
+        let peer = client.peer();
+
+        let create = tool_json(&peer.call_tool(CallToolRequestParams::new("problem_create").with_arguments(serde_json::json!({
+            "source_problem_text": "export layout check", "root_formal_statement": "1 + 1 = 2",
+            "unsafe_dev_attestation": true,
+        }).as_object().unwrap().clone())).await.unwrap());
+        let pv_id = create["problem_version_id"].as_str().unwrap().to_string();
+        let ep = tool_json(
+            &peer
+                .call_tool(
+                    CallToolRequestParams::new("episode_create").with_arguments(
+                        serde_json::json!({
+                            "problem_version_id": pv_id, "max_steps": 5,
+                        })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    ),
+                )
+                .await
+                .unwrap(),
+        );
+        let episode_id = ep["episode_id"].as_str().unwrap().to_string();
+        let req = &ep["next_action_request"];
+        let revision = req["episode_revision"].as_i64().unwrap();
+        let claim = tool_json(
+            &peer
+                .call_tool(
+                    CallToolRequestParams::new("attempt_claim").with_arguments(
+                        serde_json::json!({
+                            "episode_id": episode_id, "action_request_id": req["id"],
+                            "idempotency_key": "export-layout-1", "expected_revision": revision,
+                        })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    ),
+                )
+                .await
+                .unwrap(),
+        );
+        let step = tool_json(&peer.call_tool(CallToolRequestParams::new("episode_step").with_arguments(serde_json::json!({
+            "episode_id": episode_id, "action_attempt_id": claim["action_attempt_id"],
+            "expected_revision": revision, "claim_token": claim["claim_token"],
+            "action": {"type": "solve", "proof_term": "rfl"}, "cost_micros": 0,
+        }).as_object().unwrap().clone())).await.unwrap());
+        assert_eq!(step["accepted"], true, "{step}");
+
+        for format in ["lean", "markdown"] {
+            let res = peer
+                .call_tool(
+                    CallToolRequestParams::new("proof_export").with_arguments(
+                        serde_json::json!({
+                            "episode_id": episode_id, "format": format,
+                        })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    ),
+                )
+                .await
+                .unwrap();
+            let text = res.content[0].as_text().unwrap().text.clone();
+            let first_tactic_line = text
+                .split(":= by\n")
+                .nth(1)
+                .and_then(|rest| rest.lines().next())
+                .unwrap_or_default();
+            assert!(
+                first_tactic_line.starts_with(char::is_whitespace)
+                    && !first_tactic_line.trim().is_empty(),
+                "{format} export must indent the first tactic after `:= by`, got {first_tactic_line:?}:\n{text}"
+            );
+        }
     }
 
     /// A solve that fails Lean verification must NOT terminate the episode, must

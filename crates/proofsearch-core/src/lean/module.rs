@@ -670,8 +670,10 @@ fn render_def(name: &str, type_signature: &str, body: &str) -> String {
 }
 
 /// Renders a `theorem` declaration — the `Theorem`/`mutual`-group analogue of
-/// [`render_def`].
-fn render_theorem(name: &str, statement: &str, proof_term: &str, format: ProofFormat) -> String {
+/// [`render_def`]. Public so exports can reproduce the tactic-block layout the
+/// gateway verifies; printing a stored proof term without this normalization
+/// yields source Lean 4.32+ refuses to parse (first tactic at column 0).
+pub fn render_theorem(name: &str, statement: &str, proof_term: &str, format: ProofFormat) -> String {
     format!("theorem {} : {} := by\n{}\n\n", name, statement.trim(), normalize_proof(proof_term, format))
 }
 

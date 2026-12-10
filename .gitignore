@@ -1,5 +1,4 @@
 /target
-Cargo.lock
 
 # Database files (prevent file watcher rebuild loops)
 *.db
