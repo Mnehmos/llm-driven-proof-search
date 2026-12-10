@@ -21,7 +21,7 @@ This is a **synthetic reinforcement learning environment** where an external LLM
 ┌─────────────────────────────────────────────────────────────────┐
 │                     proofsearch-mcp (MCP Server)                     │
 │                                                                 │
-│  86 tools · typed schemas · JSON Schema 2020-12                 │
+│  63 tools · typed schemas · JSON Schema 2020-12                 │
 └────────────────────────┬────────────────────────────────────────┘
                          │
                          ▼
@@ -107,6 +107,34 @@ Antigravity, or a custom script — should call this first.
 | `benchmark_run` | ONE tool for the whole benchmark-run family (issue #182's `benchmark_run_create`/`benchmark_result_record`/`benchmark_run_observe` consolidation), dispatching on an internally-tagged `action` (`create` / `result_record` / `observe`) — exactly like `episode_step`'s typed `action`. `create` starts a run against a suite; `lean_version`/`mathlib_commit` are read from the server's OWN detected Lean environment, never accepted from the client. `result_record` records (or upserts, for pass@k) one problem's result within a run — if `episode_id` is given, cross-checked against that episode's ACTUAL recorded outcome AND that it proved the SAME statement as the benchmark problem (issue #36), and a `kernel_verified`/`certified` claim additionally requires the issue #38 fidelity-basis policy (a trusted suite's own canonical statement-hash match, or an independently `fidelity_status='verified'` problem) — this trust boundary is unchanged by the consolidation. `observe` reads back a run, its results, and aggregate metrics — `solved_rate` (solved at all) vs `pass_at_1_rate` (genuine first-attempt success) are reported separately |
 | `proof_session` | ONE tool for the whole interactive (tactic-by-tactic) proof-session family, dispatching on an internally-tagged `action` (`start` / `observe` / `tactic_step` / `branch` / `select_node` / `reconstruct` / `promote_to_attempt` / `close` / `export` / `replay`) — exactly like `episode_step`'s typed `action`. Search evidence only, except the `promote_to_attempt` action (and `replay` mode `final_proof`), which resubmits a reconstructed script through the real `attempt_claim` + `episode_step(Solve)` kernel-verification path. See [Interactive Proof Sessions](#interactive-proof-sessions) |
 | `dev_diary` | ONE tool for the project-scoped dev diary family (issue #242), dispatching on an internally-tagged `action` (`create_project` / `attach` / `checkpoint` / `observe` / `export`) — exactly like `episode_step`'s typed `action`. Joins existing tracked evidence (problems, episodes, research dossiers, formalization plans, empirical searches, candidate constructions, verification layers, distilled strategies) into a chronological campaign timeline that a long-running effort can document as it happens. **This tool never calls an LLM and never posts anywhere** — it only assembles evidence for an external host to turn into a narrative. `create_project` starts a campaign (rejects a duplicate `project_key` rather than overwriting it); `attach` links an existing artifact by id (existence-checked against its own table) or an `external_link`/`public_post` URL, never altering the attached artifact's own trust/fidelity/outcome; `checkpoint` records a chronological, server-numbered milestone (success or failure) with an optional same-project attachment reference; `observe` reads back the project with every attachment/checkpoint plus a `resolved` view bucketing that same data into verified results, failed/blocked routes, reusable artifacts, surfaced claim boundaries, and the current frontier — purely re-bucketed from each artifact's own already-recorded status, never re-derived; `export` renders `structured_json` / `markdown_diary` / `x_thread_prompt` / `single_x_post_prompt` / `blog_prompt` / `institute_update_prompt`, gated by an explicit `x_tier`/`max_chars_per_post` (default `"free"` → 280 chars, X's real non-premium limit; `"premium"` → 25,000 — a caller override is always clamped DOWN to the tier's real ceiling, never up), supports a `since_checkpoint_id` cursor and `dry_run` preview, and records one immutable `dev_diary_publications` ledger row per non-dry-run call, hash-pinned for replay. See [Dev Diary](#dev-diary-project-campaigns) |
+
+### Tools beyond the proof loop
+
+The table above covers the proof-search loop and the research substrate. The
+server also registers these tools (`tools/list` is authoritative for schemas):
+
+| Tool | Description |
+|---|---|
+| `verification` | Asynchronous verifier jobs: the same Lean verification `episode_step` runs, off the request thread, so a large proof does not inherit client or proxy timeouts |
+| `module` | Assemble, kernel-verify, and export a dependency-closed Lean module from the verified obligation graph, server-side |
+| `durability` | Observe or retry the bounded background `lake build` queued after a theorem or module passes the kernel |
+| `math_search` | One advisory search surface over three kept-separate sources: pinned Mathlib, the Verified Artifact Registry, and MathCorpus |
+| `structural_search` | Type-directed theorem search over the Verified Artifact Registry: find a lemma from its target type shape, not its name |
+| `semantic_search` | Hybrid retrieval over the Verified Artifact Registry for when the agent knows the mathematical idea but not the Lean name |
+| `proactive_retrieval` | Proactive artifact retrieval at formalization checkpoints |
+| `retrieval_benchmark` | Frozen, deterministic benchmark and regression suite for the search and ranking tools |
+| `verified_artifact` | Verified Artifact Registry: promote a kernel-backed lemma into a curated, immutable, versioned artifact with a lifecycle |
+| `artifact_registry_bundle` | Portable, hash-pinned registry bundle that another instance can validate, import, index, and replay without the origin database |
+| `artifact_module` | Make promoted registry artifacts reusable through shared Lean modules and safe import planning |
+| `artifact` | Content-addressed binary artifact transport for payloads too large for one MCP string |
+| `proof_profile` | Deterministic, versioned profile of a verified obligation's proof (facts kept separate from heuristic classification) |
+| `dependency_manifest` | Verifier-backed dependency and retrieval manifest for an accepted solve, bound to the exact environment and imports |
+| `mathcorpus_export` | MathCorpus Interchange Protocol (MCIP) v1 bundle for a verified obligation |
+| `rl_export` | Canonical RL transitions for an episode |
+| `observation_expand` | Paginate observation material that did not fit the negotiated observation budget |
+| `literature_lineage` | Append-only ledger of what literature was searched and retrieved, what was shown to the model, and which claims came from which source |
+| `publication_review` | Publication gate over an episode's established truth: six review layers and a deterministic `publication_status` |
+| `prime_distribution` | Promote reusable analytic-number-theory results from proof campaigns |
 
 ## Budget Accounting
 
@@ -721,13 +749,17 @@ Import manifests are immutable per problem_version and included in every observa
 #    MCP server env so the server's Lean subprocesses resolve the same store.
 $env:ELAN_HOME = "F:\lean\elan"
 
-# 1. Scaffold a Lake project pinned to Mathlib's toolchain (skip if lean-checker/ exists).
-#    The math template runs `lake update` itself, cloning mathlib + deps.
-lake +leanprover-community/mathlib4:lean-toolchain new lean-checker math
+# 1. The repository already ships lean-checker/ (lakefile.toml, lake-manifest.json and
+#    lean-toolchain, pinning a Lean release and an exact Mathlib commit), so a fresh
+#    clone needs no scaffolding: go straight to step 2. Scaffold only if the directory
+#    is absent:
+#      lake +leanprover-community/mathlib4:lean-toolchain new lean-checker math
 cd lean-checker
 
-# 2. Download Mathlib's prebuilt .olean cache (do NOT build from source —
-#    that takes hours; the cache download takes minutes)
+# 2. Fetch Mathlib's prebuilt .olean cache (do NOT build from source —
+#    that takes hours). This clones mathlib4 and its dependencies at the revisions
+#    recorded in lake-manifest.json, then downloads the cache: about 20 minutes on a
+#    fresh clone. Do not run `lake update` here — it moves the Mathlib pin.
 lake exe cache get
 
 # 3. Verify the toolchain resolves and a trivial proof compiles
@@ -738,7 +770,7 @@ theorem t : (1:Nat) + 1 = 2 := by norm_num
 lake env lean --json smoke.lean
 ```
 
-If step 3 prints no `"severity":"error"` JSON lines, the gateway is ready. Point `PROOFSEARCH_ELAN_BIN_PATH` at the `.elan/bin` directory containing `lake.exe`/`lean.exe` (default `~/.elan/bin`), and `PROOFSEARCH_LEAN_PROJECT_PATH` at the `lean-checker/` directory itself (the one containing `lakefile.toml`). The server checks both paths at startup and reports readiness via `environment_describe`'s `lean_gateway` field (`"ready"` or `"unavailable"`) — an `"unavailable"` warning is also printed to stderr on stdio startup.
+If step 3 prints no `"severity":"error"` JSON lines, the gateway is ready. Expect the first compile of a session to be slow (about 40 s here before the Mathlib `.olean` files are in the OS file cache); later ones take a few seconds. To use the bundled proof kits, build the checker library once with `lake build`. On Windows a parallel `lake build` has been observed failing with `failed to read file '...olean.private'` for several kits while each of them builds on its own; in that case build the failing targets one at a time, for example `lake build LeanChecker.Kits.InequalityEstimateKit`. Point `PROOFSEARCH_ELAN_BIN_PATH` at the `.elan/bin` directory containing `lake.exe`/`lean.exe` (default `~/.elan/bin`), and `PROOFSEARCH_LEAN_PROJECT_PATH` at the `lean-checker/` directory itself (the one containing `lakefile.toml`). The server checks both paths at startup and reports readiness via `environment_describe`'s `lean_gateway` field (`"ready"` or `"unavailable"`) — an `"unavailable"` warning is also printed to stderr on stdio startup.
 
 The gateway copies every kernel-passing proof into `lean-checker/LeanChecker/Verified/O_<id>.lean` and `lake build`s it so later obligations can `import` it as an approved dependency — keep that directory out of `.gitignore` exclusions if you want to inspect proved lemmas after a run.
 
@@ -762,6 +794,8 @@ The MCP server binary will be at:
 cargo test
 ```
 
+Do the [Lean Checker Setup](#lean-checker-setup) first. With elan installed and `lean-checker/lakefile.toml` present, some `proofsearch-core` tests run the real Lean toolchain (on other machines they return early and pass). Before `.lake/` is populated those tests make Lake clone or fetch Mathlib, and running them alongside step 2 of the setup has several Git processes writing the same repository.
+
 This runs the full test suite across both crates:
 
 | Test Suite | What It Verifies |
@@ -777,6 +811,8 @@ This runs the full test suite across both crates:
 | `proofsearch-mcp` lib tests | Full MCP client↔server play-throughs over duplex transport: tool listing, decompose→give_up, solve→certified (mock Lean gateway), solve→kernel_fail (non-terminal), fabricated-claim/stale-revision rejection, idempotent claim retry |
 
 ## Register as MCP Server
+
+Use absolute paths for the database, the Lean project and the elan directory. A relative database path is resolved against whatever working directory the MCP client launches the server with, so the database and its `-wal`/`-shm` files land wherever that happens to be.
 
 ### Claude Desktop
 
@@ -859,7 +895,7 @@ proc = subprocess.Popen(
 
 | Variable | Default | Description |
 |---|---|---|
-| `PROOFSEARCH_DB_PATH` | `proofsearch.db` | SQLite database path (also settable as first CLI arg) |
+| `PROOFSEARCH_DB_PATH` | `proofsearch.db` | SQLite database path. A positional CLI argument takes precedence over this variable, which takes precedence over the default |
 | `PROOFSEARCH_LEAN_PROJECT_PATH` | `./lean-checker` | Path to the Lean 4 project used for verification |
 | `PROOFSEARCH_ELAN_BIN_PATH` | `~/.elan/bin` | Path to the directory containing the `lake`/`lean` elan proxy binaries |
 | `PROOFSEARCH_ELAN_HOME` | *(unset)* | If set, exported as `ELAN_HOME` to Lean subprocesses — the elan **root** where `toolchains/` lives. Use this to keep multi-GB toolchains off the system drive (e.g. `F:\lean\elan`). When unset, elan uses the process env / `~/.elan` |
@@ -956,7 +992,7 @@ LLM-Driven Proof Search Environment produces training-grade synthetic data:
 │   │   │   └── schema_export.rs  # JSON Schema 2020-12 generation
 │   │   └── tests/                # Integration test suites
 │   └── proofsearch-mcp/               # MCP server (thin shell over core)
-│       ├── src/lib.rs            # 86 tools, rmcp 1.8.0, 2025-11-25 — ServerHandler + tests
+│       ├── src/lib.rs            # 63 tools, rmcp 1.8.0, 2025-11-25 — ServerHandler + tests
 │       └── src/main.rs           # CLI: stdio/http transport wiring only
 ├── docs/
 │   ├── adr/                      # Architecture Decision Records
