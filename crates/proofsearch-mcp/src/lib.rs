@@ -9885,7 +9885,8 @@ fn render_proof_export(conn: &Connection, episode_id: &str, mode: ExportMode) ->
     // The transport format each winning proof was committed under. The export must
     // lay the tactic block out exactly as the gateway verified it, or the printed
     // source is not what the kernel checked (and Lean 4.32+ rejects it outright).
-    let mut winning_format: std::collections::HashMap<String, ProofFormat> = std::collections::HashMap::new();
+    let mut winning_format: std::collections::HashMap<String, ProofFormat> =
+        std::collections::HashMap::new();
     let mut attempts: Vec<ExportAttempt> = Vec::new();
     let (mut first_hash, mut last_hash) = (String::new(), String::new());
     let recorded_format = |action: &serde_json::Value| -> Option<ProofFormat> {
@@ -10048,7 +10049,11 @@ fn render_proof_export(conn: &Connection, episode_id: &str, mode: ExportMode) ->
             .unwrap_or_else(|| "  sorry -- proof term not recorded in trajectory".to_string());
         let format = winning_format.get(&o.id).copied().unwrap_or_default();
         lean_src.push_str(&proofsearch_core::lean::module::render_theorem(
-            &o.theorem_name, &o.lean_statement, &proof, format));
+            &o.theorem_name,
+            &o.lean_statement,
+            &proof,
+            format,
+        ));
     }
 
     if mode == ExportMode::Lean {
@@ -24313,16 +24318,40 @@ mod tests {
             "unsafe_dev_attestation": true,
         }).as_object().unwrap().clone())).await.unwrap());
         let pv_id = create["problem_version_id"].as_str().unwrap().to_string();
-        let ep = tool_json(&peer.call_tool(CallToolRequestParams::new("episode_create").with_arguments(serde_json::json!({
-            "problem_version_id": pv_id, "max_steps": 5,
-        }).as_object().unwrap().clone())).await.unwrap());
+        let ep = tool_json(
+            &peer
+                .call_tool(
+                    CallToolRequestParams::new("episode_create").with_arguments(
+                        serde_json::json!({
+                            "problem_version_id": pv_id, "max_steps": 5,
+                        })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    ),
+                )
+                .await
+                .unwrap(),
+        );
         let episode_id = ep["episode_id"].as_str().unwrap().to_string();
         let req = &ep["next_action_request"];
         let revision = req["episode_revision"].as_i64().unwrap();
-        let claim = tool_json(&peer.call_tool(CallToolRequestParams::new("attempt_claim").with_arguments(serde_json::json!({
-            "episode_id": episode_id, "action_request_id": req["id"],
-            "idempotency_key": "export-layout-1", "expected_revision": revision,
-        }).as_object().unwrap().clone())).await.unwrap());
+        let claim = tool_json(
+            &peer
+                .call_tool(
+                    CallToolRequestParams::new("attempt_claim").with_arguments(
+                        serde_json::json!({
+                            "episode_id": episode_id, "action_request_id": req["id"],
+                            "idempotency_key": "export-layout-1", "expected_revision": revision,
+                        })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    ),
+                )
+                .await
+                .unwrap(),
+        );
         let step = tool_json(&peer.call_tool(CallToolRequestParams::new("episode_step").with_arguments(serde_json::json!({
             "episode_id": episode_id, "action_attempt_id": claim["action_attempt_id"],
             "expected_revision": revision, "claim_token": claim["claim_token"],
@@ -24331,9 +24360,19 @@ mod tests {
         assert_eq!(step["accepted"], true, "{step}");
 
         for format in ["lean", "markdown"] {
-            let res = peer.call_tool(CallToolRequestParams::new("proof_export").with_arguments(serde_json::json!({
-                "episode_id": episode_id, "format": format,
-            }).as_object().unwrap().clone())).await.unwrap();
+            let res = peer
+                .call_tool(
+                    CallToolRequestParams::new("proof_export").with_arguments(
+                        serde_json::json!({
+                            "episode_id": episode_id, "format": format,
+                        })
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                    ),
+                )
+                .await
+                .unwrap();
             let text = res.content[0].as_text().unwrap().text.clone();
             let first_tactic_line = text
                 .split(":= by\n")
@@ -24341,7 +24380,8 @@ mod tests {
                 .and_then(|rest| rest.lines().next())
                 .unwrap_or_default();
             assert!(
-                first_tactic_line.starts_with(char::is_whitespace) && !first_tactic_line.trim().is_empty(),
+                first_tactic_line.starts_with(char::is_whitespace)
+                    && !first_tactic_line.trim().is_empty(),
                 "{format} export must indent the first tactic after `:= by`, got {first_tactic_line:?}:\n{text}"
             );
         }

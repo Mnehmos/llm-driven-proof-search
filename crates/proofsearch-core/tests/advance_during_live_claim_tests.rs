@@ -8,8 +8,8 @@
 //! `attempt_claim` and `episode_step` failed with
 //! "UNIQUE constraint failed: action_requests.episode_id, action_requests.episode_revision".
 
-use proofsearch_core::orchestrator::{attempts, lifecycle};
 use chrono::Utc;
+use proofsearch_core::orchestrator::{attempts, lifecycle};
 use rusqlite::Connection;
 use uuid::Uuid;
 
@@ -49,7 +49,9 @@ fn advance_returns_the_claimed_request_instead_of_minting_a_duplicate() {
 
     let tx = conn.transaction().unwrap();
     let ep_id = lifecycle::episode_create(&tx, pv_id).unwrap();
-    let req_id = lifecycle::advance(&tx, ep_id).unwrap().expect("request minted");
+    let req_id = lifecycle::advance(&tx, ep_id)
+        .unwrap()
+        .expect("request minted");
 
     let claim = attempts::attempt_claim(&tx, ep_id, req_id, "live-claim", 0)
         .unwrap()
@@ -63,10 +65,19 @@ fn advance_returns_the_claimed_request_instead_of_minting_a_duplicate() {
         .unwrap();
     assert_eq!(status, "claimed");
 
-    let active = lifecycle::advance(&tx, ep_id)
-        .expect("a live claim must not make advance() collide with idx_active_request_per_revision");
-    assert_eq!(active, Some(req_id), "the claimed request is still the active one");
-    assert_eq!(request_count(&tx, ep_id), 1, "no second request for the same revision");
+    let active = lifecycle::advance(&tx, ep_id).expect(
+        "a live claim must not make advance() collide with idx_active_request_per_revision",
+    );
+    assert_eq!(
+        active,
+        Some(req_id),
+        "the claimed request is still the active one"
+    );
+    assert_eq!(
+        request_count(&tx, ep_id),
+        1,
+        "no second request for the same revision"
+    );
 }
 
 /// Once the claim is fulfilled the request is no longer active and a fresh one is
@@ -79,7 +90,9 @@ fn advance_mints_a_new_request_once_the_claim_is_fulfilled() {
 
     let tx = conn.transaction().unwrap();
     let ep_id = lifecycle::episode_create(&tx, pv_id).unwrap();
-    let req_id = lifecycle::advance(&tx, ep_id).unwrap().expect("request minted");
+    let req_id = lifecycle::advance(&tx, ep_id)
+        .unwrap()
+        .expect("request minted");
     let _claim = attempts::attempt_claim(&tx, ep_id, req_id, "fulfilled-claim", 0)
         .unwrap()
         .expect("claimable");
@@ -94,7 +107,12 @@ fn advance_mints_a_new_request_once_the_claim_is_fulfilled() {
     )
     .unwrap();
 
-    let next = lifecycle::advance(&tx, ep_id).unwrap().expect("a new request is minted");
-    assert_ne!(next, req_id, "the fulfilled request must not be handed out again");
+    let next = lifecycle::advance(&tx, ep_id)
+        .unwrap()
+        .expect("a new request is minted");
+    assert_ne!(
+        next, req_id,
+        "the fulfilled request must not be handed out again"
+    );
     assert_eq!(request_count(&tx, ep_id), 2);
 }
